@@ -1,13 +1,13 @@
 const express = require('express');
 const cors = require('cors');
-const ytDlp = require('yt-dlp-exec');
+const ytSearch = require('yt-search');
+const ytdl = require('@distube/ytdl-core');
 const YoutubeMusicApi = require('youtube-music-api');
 
 const app = express();
 app.use(cors());
 
 const responseCache = new Map();
-const streamInfoCache = new Map();
 
 const getCachedValue = (cache, key) => {
   const entry = cache.get(key);
@@ -37,135 +37,38 @@ const initYt = async () => {
 };
 
 const formatOutput = (results) => {
+  if (!results) return [];
   return results.map(item => ({
-    id: item.id,
+    id: item.videoId,
     title: item.title,
-    thumbnail: item.thumbnail || (item.thumbnails && item.thumbnails.length > 0 ? item.thumbnails[item.thumbnails.length - 1].url : ''),
-    channelName: item.uploader || item.channel || item.uploader_id || 'YouTube',
-    channelAvatar: `https://i.pravatar.cc/150?u=${item.id}`,
-    views: item.view_count ? `${(item.view_count / 1000).toFixed(1)}K views` : 'N/A',
-    timestamp: item.upload_date || 'Recently',
-    duration: item.duration_string || (item.duration ? `${Math.floor(item.duration / 60)}:${(item.duration % 60).toString().padStart(2, '0')}` : '0:00'),
-    videoUrl: item.webpage_url || `https://www.youtube.com/watch?v=${item.id}`
+    thumbnail: item.thumbnail || item.image || '',
+    channelName: item.author?.name || 'YouTube',
+    channelAvatar: `https://i.pravatar.cc/150?u=${item.videoId}`,
+    views: item.views ? `${(item.views / 1000).toFixed(1)}K views` : 'N/A',
+    timestamp: item.ago || 'Recently',
+    duration: item.timestamp || '0:00',
+    videoUrl: item.url || `https://www.youtube.com/watch?v=${item.videoId}`
   }));
 };
 
 const formatShortsOutput = (results) => {
+  if (!results) return [];
   return results
-    .filter(item => item && item.id)
+    .filter(item => item && item.videoId)
     .filter(item => {
-      if (!item.duration) return true;
-      return Number(item.duration) <= 90;
+      if (!item.seconds) return true;
+      return Number(item.seconds) <= 90; // Filter shorts by duration
     })
     .map(item => ({
-      id: item.id,
+      id: item.videoId,
       title: item.title,
-      thumbnail:
-        item.thumbnail ||
-        (item.thumbnails && item.thumbnails.length > 0
-          ? item.thumbnails[item.thumbnails.length - 1].url
-          : ''),
-      videoUrl: `https://www.youtube.com/shorts/${item.id}`,
-      channelName: item.uploader || item.channel || item.uploader_id || 'YouTube Shorts',
-      channelAvatar: `https://i.pravatar.cc/150?u=short-${item.id}`,
-      likes: item.like_count ? `${Math.round(item.like_count / 1000)}K` : '12K',
-      comments: item.comment_count ? `${Math.round(item.comment_count / 1000)}K` : '1.2K',
+      thumbnail: item.thumbnail || item.image || '',
+      videoUrl: `https://www.youtube.com/shorts/${item.videoId}`,
+      channelName: item.author?.name || 'YouTube Shorts',
+      channelAvatar: `https://i.pravatar.cc/150?u=short-${item.videoId}`,
+      likes: item.views ? `${Math.round(item.views / 1000)}K` : '12K',
+      comments: '1.2K',
     }));
-};
-
-const getVideoFormats = (output) => {
-  return (output.formats || [])
-    .filter((format) =>
-      format &&
-      format.url &&
-      format.vcodec !== 'none' &&
-      format.height,
-    )
-    .sort((left, right) => (left.height || 0) - (right.height || 0));
-};
-
-const getProgressiveVideoFormats = (output) => {
-  return (output.formats || [])
-    .filter((format) =>
-      format &&
-      format.url &&
-      format.vcodec !== 'none' &&
-      format.acodec !== 'none' &&
-      format.height &&
-      (format.ext === 'mp4' || format.ext === 'webm'),
-    )
-    .sort((left, right) => (left.height || 0) - (right.height || 0));
-};
-
-const buildVideoQualities = (formats) => {
-  const seen = new Set();
-
-  return formats
-    .filter((format) => {
-      const key = String(format.height || format.format_id || '');
-      if (!key || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .map((format) => ({
-      id: String(format.height),
-      label: format.height ? `${format.height}p` : String(format.format_note || 'Auto'),
-      height: format.height || undefined,
-    }));
-};
-
-const selectVideoFormat = (formats, requestedQuality) => {
-  if (!formats.length) {
-    return null;
-  }
-
-  if (requestedQuality && requestedQuality !== 'auto') {
-    const requestedHeight = Number(requestedQuality);
-    if (!Number.isNaN(requestedHeight) && requestedHeight > 0) {
-      const exactOrNearest = [...formats]
-        .filter((format) => (format.height || 0) <= requestedHeight)
-        .sort((left, right) => (right.height || 0) - (left.height || 0))[0];
-
-      if (exactOrNearest) {
-        return exactOrNearest;
-      }
-    }
-
-    return (
-      formats.find((format) => String(format.format_id) === String(requestedQuality)) ||
-      null
-    );
-  }
-
-  return (
-    formats.find((format) => (format.height || 0) >= 480 && (format.height || 0) <= 720) ||
-    formats[Math.min(formats.length - 1, Math.floor(formats.length / 2))] ||
-    formats[formats.length - 1]
-  );
-};
-
-const selectAudioFormat = (output) => {
-  return (
-    (output.formats || [])
-      .filter((format) => format && format.url && format.acodec !== 'none')
-      .sort((left, right) => (right.abr || 0) - (left.abr || 0))[0] || null
-  );
-};
-
-const getStreamInfo = async (url) => {
-  const cached = getCachedValue(streamInfoCache, url);
-  if (cached) {
-    return cached;
-  }
-
-  const output = await ytDlp(url, {
-    dumpJson: true,
-    noCheckCertificates: true,
-    noWarnings: true,
-    cacheDir: '/tmp',
-  });
-
-  return setCachedValue(streamInfoCache, url, output, 1000 * 60 * 20);
 };
 
 app.get('/search', async (req, res) => {
@@ -175,21 +78,11 @@ app.get('/search', async (req, res) => {
   try {
     const cacheKey = `search:${query}`;
     const cached = getCachedValue(responseCache, cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
+    if (cached) return res.json(cached);
 
-    const output = await ytDlp(`ytsearch15:${query}`, {
-      dumpSingleJson: true,
-      flatPlaylist: true,
-      noCheckCertificates: true,
-      noWarnings: true,
-      ignoreErrors: true,
-      cacheDir: '/tmp',
-    });
-
-    const results = output.entries || [];
-    res.json(setCachedValue(responseCache, cacheKey, formatOutput(results), 1000 * 60 * 5));
+    const r = await ytSearch(query);
+    const videos = (r.videos || []).slice(0, 15);
+    res.json(setCachedValue(responseCache, cacheKey, formatOutput(videos), 1000 * 60 * 5));
   } catch (err) {
     console.error('Search error:', err);
     res.status(500).json({ error: 'Search failed' });
@@ -200,23 +93,11 @@ app.get('/trending', async (req, res) => {
   try {
     const cacheKey = 'trending';
     const cached = getCachedValue(responseCache, cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
+    if (cached) return res.json(cached);
 
-    // Direct feed scraping often gets redirected/blocked by YouTube. 
-    // We use a high-volume search query to simulate trending feeds consistently.
-    const output = await ytDlp('ytsearch15:trending viral videos today', {
-      dumpSingleJson: true,
-      flatPlaylist: true,
-      noCheckCertificates: true,
-      noWarnings: true,
-      ignoreErrors: true,
-      cacheDir: '/tmp',
-    });
-
-    const results = output.entries || [];
-    res.json(setCachedValue(responseCache, cacheKey, formatOutput(results), 1000 * 60 * 5));
+    const r = await ytSearch('trending viral videos today');
+    const videos = (r.videos || []).slice(0, 15);
+    res.json(setCachedValue(responseCache, cacheKey, formatOutput(videos), 1000 * 60 * 5));
   } catch (err) {
     console.error('Trending error:', err);
     res.status(500).json({ error: 'Trending failed' });
@@ -228,46 +109,22 @@ app.get('/shorts', async (req, res) => {
     const page = Number(req.query.page || 0);
     const cacheKey = `shorts:${page}`;
     const cached = getCachedValue(responseCache, cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
+    if (cached) return res.json(cached);
 
     const rotatedBuckets = [
-      [
-        'ytsearch8:viral youtube shorts trending now',
-        'ytsearch8:india trending youtube shorts',
-        'ytsearch8:music remix shorts viral',
-      ],
-      [
-        'ytsearch8:funny viral youtube shorts',
-        'ytsearch8:gaming youtube shorts trending',
-        'ytsearch8:bollywood shorts viral',
-      ],
-      [
-        'ytsearch8:motivation shorts trending',
-        'ytsearch8:dance shorts youtube viral',
-        'ytsearch8:tech shorts youtube trending',
-      ],
+      ['viral youtube shorts trending now', 'india trending youtube shorts'],
+      ['funny viral youtube shorts', 'gaming youtube shorts trending'],
+      ['motivation shorts trending', 'dance shorts youtube viral']
     ];
-
     const searchBuckets = rotatedBuckets[page % rotatedBuckets.length];
 
     const outputs = await Promise.all(
-      searchBuckets.map((query) =>
-        ytDlp(query, {
-          dumpSingleJson: true,
-          flatPlaylist: true,
-          noCheckCertificates: true,
-          noWarnings: true,
-          ignoreErrors: true,
-          cacheDir: '/tmp',
-        }).catch(() => ({ entries: [] })),
-      ),
+      searchBuckets.map(query => ytSearch(query).catch(() => ({ videos: [] })))
     );
 
-    const results = outputs.flatMap((output) => output.entries || []);
+    const results = outputs.flatMap(output => output.videos || []);
     const shorts = formatShortsOutput(results)
-      .filter((item, index, array) => array.findIndex((entry) => entry.id === item.id) === index)
+      .filter((item, index, array) => array.findIndex(entry => entry.id === item.id) === index)
       .slice(0, 18);
 
     res.json(setCachedValue(responseCache, cacheKey, shorts, 1000 * 60 * 3));
@@ -282,9 +139,7 @@ app.get('/music-search', async (req, res) => {
   try {
     const cacheKey = `music-search:${query}`;
     const cached = getCachedValue(responseCache, cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
+    if (cached) return res.json(cached);
 
     await initYt();
     const result = await ytMusic.search(query, 'song');
@@ -310,12 +165,9 @@ app.get('/music-trending', async (req, res) => {
   try {
      const cacheKey = 'music-trending';
      const cached = getCachedValue(responseCache, cacheKey);
-     if (cached) {
-       return res.json(cached);
-     }
+     if (cached) return res.json(cached);
 
      await initYt();
-     // 'browse' with high-level charts typically acts as trending. We fallback to default popular search.
      const result = await ytMusic.search('Global Top 50', 'song');
      const songs = result.content.map(song => {
        const artistName = Array.isArray(song.artist) ? song.artist.map(a => a.name).join(', ') : (song.artist?.name || 'Unknown Artist');
@@ -338,48 +190,79 @@ app.get('/music-trending', async (req, res) => {
 app.get('/stream', async (req, res) => {
   const url = req.query.url;
   const mode = req.query.mode || 'video';
-  const quality = req.query.quality || 'auto';
+  const requestedQuality = req.query.quality || 'auto';
 
   if (!url) return res.status(400).json({ error: 'Missing url' });
 
   try {
-    const cacheKey = `stream:${url}:${mode}:${quality}`;
+    const cacheKey = `stream:${url}:${mode}:${requestedQuality}`;
     const cached = getCachedValue(responseCache, cacheKey);
-    if (cached) {
-      return res.json(cached);
+    if (cached) return res.json(cached);
+
+    // Completely bypass non-YouTube direct MP4 links (such as when testing with mock data)
+    const isYouTube = url.includes('youtube.com') || url.includes('youtu.be');
+    if (!isYouTube) {
+      const payload = {
+        videoUrl: mode === 'music' ? null : url,
+        audioUrl: url,
+        title: 'Direct Video Stream',
+        thumbnail: 'https://i.pravatar.cc/150?u=fallback',
+        artist: 'System',
+        duration: 'Unknown',
+        qualities: [{ id: 'auto', label: 'Auto' }],
+        selectedQuality: 'auto',
+        resolvedQuality: 'auto',
+      };
+      return res.json(setCachedValue(responseCache, cacheKey, payload, 1000 * 60 * 15));
     }
 
-    const output = await getStreamInfo(url);
-    const allVideoFormats = getVideoFormats(output);
-    const progressiveFormats = getProgressiveVideoFormats(output);
-    const selectedVideoFormat = selectVideoFormat(progressiveFormats, quality);
-    const selectedAudioFormat = selectAudioFormat(output);
+    // Standard YouTube URL handling via ytdl-core
+    const info = await ytdl.getInfo(url);
+    const videoFormats = ytdl.filterFormats(info.formats, 'videoandaudio');
+    const audioFormats = ytdl.filterFormats(info.formats, 'audioonly');
+
+    const qualitiesMap = new Map();
+    videoFormats.forEach(f => {
+      if (f.height) {
+        qualitiesMap.set(String(f.height), { id: String(f.height), label: `${f.height}p` });
+      }
+    });
+    
+    // Sort high to low
+    const qualities = Array.from(qualitiesMap.values()).sort((a,b) => parseInt(b.id) - parseInt(a.id));
+
+    let selectedVideoFormat = videoFormats.sort((a,b) => (b.height||0) - (a.height||0))[0]; 
+    if (requestedQuality !== 'auto' && mode !== 'video') {
+      const reqHeight = parseInt(requestedQuality);
+      if (!isNaN(reqHeight)) {
+        selectedVideoFormat = videoFormats.find(f => f.height === reqHeight) || selectedVideoFormat;
+      }
+    }
+
+    const bestAudio = ytdl.chooseFormat(audioFormats, { quality: 'highestaudio' }) || selectedVideoFormat;
+
+    let lengthStr = '0:00';
+    if (info.videoDetails.lengthSeconds) {
+       const totalSeconds = parseInt(info.videoDetails.lengthSeconds, 10);
+       lengthStr = `${Math.floor(totalSeconds / 60)}:${(totalSeconds % 60).toString().padStart(2,'0')}`;
+    }
+
     const payload = {
-      videoUrl: mode === 'music'
-        ? null
-        : selectedVideoFormat?.url || output.url,
-      audioUrl: selectedAudioFormat?.url || output.url,
-      title: output.title,
-      thumbnail: output.thumbnail,
-      artist: output.uploader || output.channel,
-      duration: output.duration_string || output.duration,
-      qualities: buildVideoQualities(allVideoFormats),
-      selectedQuality:
-        mode === 'music'
-          ? 'audio'
-          : String(quality || 'auto'),
-      resolvedQuality:
-        mode === 'music'
-          ? 'audio'
-          : selectedVideoFormat?.height
-            ? `${selectedVideoFormat.height}p`
-            : 'auto',
+      videoUrl: mode === 'music' ? null : (selectedVideoFormat?.url || ''),
+      audioUrl: bestAudio?.url || '',
+      title: info.videoDetails.title,
+      thumbnail: info.videoDetails.thumbnails.length > 0 ? info.videoDetails.thumbnails[info.videoDetails.thumbnails.length - 1].url : '',
+      artist: info.videoDetails.author.name,
+      duration: lengthStr,
+      qualities: qualities.length > 0 ? qualities : [{ id: 'auto', label: 'Auto' }],
+      selectedQuality: mode === 'music' ? 'audio' : String(requestedQuality),
+      resolvedQuality: mode === 'music' ? 'audio' : (selectedVideoFormat?.height ? `${selectedVideoFormat.height}p` : 'auto'),
     };
 
     res.json(setCachedValue(responseCache, cacheKey, payload, 1000 * 60 * 15));
 
   } catch (err) {
-    console.error(`[Stream extraction failed for URL]: ${url}`);
+    console.error(`[Stream extraction failed]: ${err.message}`);
     res.status(500).json({ error: 'Stream extraction failed' });
   }
 });

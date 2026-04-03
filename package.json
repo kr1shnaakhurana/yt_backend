@@ -10,9 +10,10 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
+    "@distube/ytdl-core": "^4.16.12",
     "cors": "^2.8.6",
     "express": "^5.2.1",
     "youtube-music-api": "^1.0.6",
-    "yt-dlp-exec": "^1.0.2"
+    "yt-search": "^2.13.1"
   }
 }
