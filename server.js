@@ -162,6 +162,7 @@ const getStreamInfo = async (url) => {
     dumpJson: true,
     noCheckCertificates: true,
     noWarnings: true,
+    cacheDir: '/tmp',
   });
 
   return setCachedValue(streamInfoCache, url, output, 1000 * 60 * 20);
@@ -184,6 +185,7 @@ app.get('/search', async (req, res) => {
       noCheckCertificates: true,
       noWarnings: true,
       ignoreErrors: true,
+      cacheDir: '/tmp',
     });
 
     const results = output.entries || [];
@@ -210,6 +212,7 @@ app.get('/trending', async (req, res) => {
       noCheckCertificates: true,
       noWarnings: true,
       ignoreErrors: true,
+      cacheDir: '/tmp',
     });
 
     const results = output.entries || [];
@@ -257,6 +260,7 @@ app.get('/shorts', async (req, res) => {
           noCheckCertificates: true,
           noWarnings: true,
           ignoreErrors: true,
+          cacheDir: '/tmp',
         }).catch(() => ({ entries: [] })),
       ),
     );
@@ -380,7 +384,12 @@ app.get('/stream', async (req, res) => {
   }
 });
 
-const PORT = 3000;
-app.listen(PORT, () => {
-  console.log(`Streamix Backend running on port ${PORT}`);
-});
+if (process.env.NODE_ENV !== 'production') {
+  const PORT = process.env.PORT || 3000;
+  app.listen(PORT, () => {
+    console.log(`Streamix Backend running on port ${PORT}`);
+  });
+}
+
+// Required for Vercel
+module.exports = app;
